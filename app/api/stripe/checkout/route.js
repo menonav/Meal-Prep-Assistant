@@ -47,7 +47,38 @@ export async function POST(request) {
     });
     if (!session.url) return NextResponse.json({ error: "Stripe didn’t return a checkout page. Please try again." }, { status: 502 });
     return NextResponse.json({ url: session.url });
-  } catch {
-    return NextResponse.json({ error: "Couldn’t start checkout. Please try again." }, { status: 502 });
+  } catch (failure) {
+    const allowedTypes = new Set([
+      "StripeAuthenticationError", "StripePermissionError", "StripeInvalidRequestError",
+      "StripeConnectionError", "StripeAPIError", "StripeRateLimitError",
+    ]);
+    const allowedCodes = new Set([
+      "resource_missing", "api_key_expired", "account_invalid",
+      "platform_account_required", "livemode_mismatch", "url_invalid",
+      "parameter_invalid_empty", "parameter_invalid_integer",
+    ]);
+    const type = allowedTypes.has(failure?.type) ? failure.type : "unknown";
+    const code = allowedCodes.has(failure?.code) ? failure.code : "unknown";
+    const param = ["line_items[0][price]", "success_url", "cancel_url", "customer_email"].includes(failure?.param)
+      ? failure.param : "other";
+    // Log only allowlisted classifications, never Stripe's raw message or credentials.
+    console.error("[stripe-checkout]", { type, code, param });
+    let message = "Couldn’t start checkout. Please try again.";
+    if (type === "StripeAuthenticationError" || code === "api_key_expired") {
+      message = "Checkout configuration error: Stripe rejected the API key. Reference AUTH.";
+    } else if (type === "StripePermissionError") {
+      message = "Checkout configuration error: the Stripe key lacks permission. Reference PERMISSION.";
+    } else if (code === "resource_missing") {
+      message = "Checkout configuration error: Stripe could not find a required resource. Check the price ID, account, and test/live mode. Reference RESOURCE.";
+    } else if (code === "livemode_mismatch") {
+      message = "Checkout configuration error: Stripe test and live settings do not match. Reference MODE.";
+    } else if (param === "success_url" || param === "cancel_url" || code === "url_invalid") {
+      message = "Checkout configuration error: Stripe rejected a return URL. Reference URL.";
+    } else if (type === "StripeInvalidRequestError") {
+      message = "Checkout configuration error: Stripe rejected the checkout settings. Reference REQUEST.";
+    } else if (type === "StripeConnectionError" || type === "StripeAPIError" || type === "StripeRateLimitError") {
+      message = "Stripe is temporarily unavailable. Try again shortly. Reference CONNECTION.";
+    }
+    return NextResponse.json({ error: message }, { status: 502 });
   }
 }
